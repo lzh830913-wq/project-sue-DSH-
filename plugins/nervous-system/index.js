@@ -153,25 +153,33 @@ const BODY_L0_TEXT = '身子醒了。细的在 shadow/身体/，一个部位一�
 const BODY_ORGASM_FALLBACK = '起了一阵痉挛'
 // 做/说判定的「人称/方向」标记（动作词外置在词表 ACTION-WORDS，这里只放结构词）
 const BODY_DIRECTION_MARKERS = ['你', '我', '里', '进', '内', '深处', '背后', '上来', '下去']
-// S5：living-memory 的稳定标题（按标题切，不按位置）
+// S5：living-memory 的稳定标题（2026-11-30 审阅修正：真实行带后缀，🔍/⚔ 不是 ## 开头）
 const LIVING_MEMORY_HEADINGS = [
   '## 记忆库 · 最新条目',
   '## 现行待办',
   '## 记忆库自动召回',
-  '## 盲区自检',
-  '## 同族教训前瞻',
+  '🔍 盲区自检',
+  '⚔ 同族教训前瞻',
 ]
-// 按稳定标题切段：连标题切到下一个 ## 为止（不留两截空行）
-function cutLivingSections(text) {
+function isLivingBlockHead(t) {
+  return LIVING_MEMORY_HEADINGS.some((h) => t.startsWith(h))
+}
+// 按区间切：遇记忆库块标题进入跳过；块内的空行/列表项/⚠ 续行一并跳；
+// 遇到「不是记忆库块标题、也不像块内续行」的普通行（含其它 ## 标题）→ 块结束，该行保留。
+// 理由：标题会长大（今天比八月长了 20 字），按前缀+区间切，不靠精确相等。
+export function cutLivingSections(text) {
   if (typeof text !== 'string' || text.length === 0) return text
   const out = []
   let skipping = false
   for (const line of text.split(/\r?\n/)) {
-    if (/^##\s+/.test(line)) {
-      skipping = LIVING_MEMORY_HEADINGS.some((h) => line.trim() === h)
-      if (skipping) continue
+    const t = line.trim()
+    if (isLivingBlockHead(t)) { skipping = true; continue } // 新块 / 连续块
+    if (skipping) {
+      const isAux = t === '' || /^([-*|]|\d+[.、])/.test(t) || /^⚠/.test(t) // 块内续行
+      if (isAux) continue
+      skipping = false // 普通行 = 块结束，保留
     }
-    if (!skipping) out.push(line)
+    out.push(line)
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
@@ -567,7 +575,7 @@ export function apply(ctx) {
     async function writeBodyState(cwd, state) {
       try {
         const dir = join(cwd, 'memory')
-        const tmp = join(dir, '身体持续状态.json.tmp')
+        const tmp = join(dir, `身体持续状态.json.tmp.${process.pid}`)
         await writeFile(tmp, JSON.stringify(state, null, 2), 'utf8')
         await rename(tmp, join(dir, '身体持续状态.json'))
         return true
@@ -658,7 +666,7 @@ export function apply(ctx) {
       if (tables.triggers.length === 0) return { lines: [], hasHit: false }
       const thresholds = await loadThresholds(cwd)
       const state = await readBodyState(cwd)
-      state.parts = (state.parts || []).filter((p) => now - (Date.parse(p.last_at) || 0) <= BODY_TTL_MS)
+      state.parts = (state.parts || []).filter((p) => now - (Date.parse(p.last_at) || 0) <= BODY_TTL_MS) // 口径：过滤结果只在命中时落盘，未命中时文件保留旧部位（每次读都重过滤，无害）
       const source = looksPhysical(text, tables.actions) ? 'physical' : 'verbal'
       const weight = source === 'physical' ? BODY_HEAT_PHYSICAL : BODY_HEAT_VERBAL
       const hits = []
@@ -685,7 +693,7 @@ export function apply(ctx) {
           p.triggered = true
           triggeredParts.push(x.part)
         }
-        if (p.triggered && p.heat < 1) p.triggered = false
+        if (p.triggered && p.heat < 1) p.triggered = false // 罕见兜底：命中后立即加权，heat 几乎不会 <1；触发去重的真正判据是「间隔>120s → since 重置、triggered 归零」= 每段一次（口径 11-30 审阅）
       }
       const lines = []
       if (picked.length > 0) {
@@ -749,7 +757,7 @@ export function apply(ctx) {
         if (!hasUserMsg) return decision
         const { signal: sig } = await readSignal(cwd)
         const body = sig ?? {}
-        lastKnownMood = body.mood ?? '' // S5：缓存 mood 给 system-prompt/assemble（那里没有会话 cwd）
+        lastKnownMood = body.mood ?? '' // S5：缓存 mood 给 system-prompt/assemble（那里没有会话 cwd）。口径：只在有用户消息的轮刷新——心跳轮不刷新，退出余韵后会多压到下一句用户消息（方向保守）；插件级单例，多会话并发未验。
         lastKnownCwd = cwd
         // S3：本轮最后一条真人消息文本（心跳轮不碰）——身体反馈的命中源
         const userMsgs = decision.messages.filter((m) => m !== null && typeof m === 'object' && m.source && m.source.kind === 'user')
@@ -810,8 +818,11 @@ export function apply(ctx) {
     }, { prepend: true })
 
     // ── S5 注意力分层 · 压 living-memory（2026-11-30 · 统一施工图纸 v2）───────
-    //   它的注入走 system-prompt/assemble 的 contexts（不在 messages 里，pre-step 删不掉）。
-    //   只在炽热/余韵时压（与 S4 同一把闸 gateWork）；按稳定标题切，连标题切到下一个 ## 。
+    //   口径（2026-11-30 审阅定）：
+    //   - 只压 contexts 里直出的【最新条目】＋【现行待办】（工作账）；
+    //   - 【自动召回】/【盲区自检】/【同族教训前瞻】被这句话勾出时属"被动参考"，正文在
+    //     assembly.variables、contexts 里只有占位符——不占工作账，**不含**，不压；
+    //   - 只在炽热/余韵时压（与 S4 同一把闸 gateWork）；按前缀+区间切，不靠精确相等。
     //   3080 无这套插件 → 这段空转，不报错。
     const stopAssemble = ctx.on('system-prompt/assemble', async (assembly, _context, next) => {
       const out = await next()
