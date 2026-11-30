@@ -175,7 +175,7 @@ export function cutLivingSections(text) {
     const t = line.trim()
     if (isLivingBlockHead(t)) { skipping = true; continue } // 新块 / 连续块
     if (skipping) {
-      const isAux = t === '' || /^([-*|]|\d+[.、])/.test(t) || /^⚠/.test(t) // 块内续行
+      const isAux = t === '' || /^([-*|]|\d+[.、])/.test(t) || /^[⚠（(🕐]/.test(t) // 块内续行（11-30 复核补：（ ( 🕐 开头的尾巴也要跳）
       if (isAux) continue
       skipping = false // 普通行 = 块结束，保留
     }
