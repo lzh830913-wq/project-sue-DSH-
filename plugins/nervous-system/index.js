@@ -195,7 +195,8 @@ function rowsIn(text, tag) {
     if (!line.startsWith('|')) continue
     if (/^\|[\s:\-|]+\|$/.test(line)) continue
     const cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((s) => s.trim())
-    if (cells.length >= 2) out.push(cells)
+    // 单列也吃（2026-11-30 3081 勘误：ACTION-WORDS 单列表曾被 length>=2 静默丢掉）
+    if (cells.length >= 1) out.push(cells)
   }
   return out
 }
