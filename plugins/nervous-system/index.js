@@ -827,6 +827,8 @@ export function apply(ctx) {
     const stopAssemble = ctx.on('system-prompt/assemble', async (assembly, _context, next) => {
       const out = await next()
       try {
+        // 验 S5 用：设 BODY_S5_DEBUG=1 启动，重启后看这行（验完去掉环境变量即可，不用改代码）
+        if (process.env.BODY_S5_DEBUG) log(`S5 前：contexts=${(out.contexts || []).map((c) => (c && c.name) + ':' + String((c && c.text) || '').slice(0, 40)).join(' | ')} variables=${Object.keys((out && out.variables) || {}).join(',')}`)
         if (lastKnownMood !== '炽热' && lastKnownMood !== '余韵') return out
         if (out === null || typeof out !== 'object' || !Array.isArray(out.contexts)) return out
         out.contexts = out.contexts.map((c) => {
