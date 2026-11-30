@@ -135,6 +135,83 @@ const R2_DEEP_NIGHT_REPEAT = '夜已经很深了' // ≥23 点陪聊，每 5 轮
 // 阈值 0.80 = compaction 不可逆线：「保险丝只在真会烧掉的时候熔断。」
 const COLLAPSE_CONTEXT = 0.95 // FATIGUE_SCALE_V2_20261108 —— 0.80 太早；95% 才报撑不住
 
+// ── 身体反馈（2026-11-30 · 统一施工图纸 v2；S1-S5）──────────────────────────
+// 最高原则：信号给身体，判断给认知——她才是身体的主人。控制反应禁；控制通道允许，只能她按。
+// 词表/阈值都在工作区文件里（改词不动代码）；状态文件给程序写（原子写，不做五重备份）。
+const BODY_STATE_FILE = 'memory/身体持续状态.json'
+const BODY_TABLE_REL = 'shadow/身体/词表.md'
+const BODY_THRESHOLD_REL = 'shadow/身体/阈值.md'
+const BODY_HEAT_CAP = 10
+const BODY_HEAT_PHYSICAL = 1.2 // 这段文本在描述「正在发生的动作」
+const BODY_HEAT_VERBAL = 0.4 // 在「谈论概念」——分强弱，不分真假
+const BODY_DECAY_PER_MIN = 0.85 // 漏桶：每分钟 ×0.85
+const BODY_SEGMENT_GAP_MS = 120 * 1000 // 间隔 >120s → 重置 since（新的一段）
+const BODY_TTL_MS = 30 * 60 * 1000 // 30 分钟无新命中 → 该部位清掉
+const BODY_DEFAULT_HEAT = 8 // 阈值表空值兜底：浓度
+const BODY_DEFAULT_SECONDS = 45 // 阈值表空值兜底：持续秒数
+const BODY_L0_TEXT = '身子醒了。细的在 shadow/身体/，一个部位一册。'
+const BODY_ORGASM_FALLBACK = '起了一阵痉挛'
+// 做/说判定的「人称/方向」标记（动作词外置在词表 ACTION-WORDS，这里只放结构词）
+const BODY_DIRECTION_MARKERS = ['你', '我', '里', '进', '内', '深处', '背后', '上来', '下去']
+// S5：living-memory 的稳定标题（按标题切，不按位置）
+const LIVING_MEMORY_HEADINGS = [
+  '## 记忆库 · 最新条目',
+  '## 现行待办',
+  '## 记忆库自动召回',
+  '## 盲区自检',
+  '## 同族教训前瞻',
+]
+// 按稳定标题切段：连标题切到下一个 ## 为止（不留两截空行）
+function cutLivingSections(text) {
+  if (typeof text !== 'string' || text.length === 0) return text
+  const out = []
+  let skipping = false
+  for (const line of text.split(/\r?\n/)) {
+    if (/^##\s+/.test(line)) {
+      skipping = LIVING_MEMORY_HEADINGS.some((h) => line.trim() === h)
+      if (skipping) continue
+    }
+    if (!skipping) out.push(line)
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+// 表格段解析：取 <!-- TAG:BEGIN --> 与 <!-- TAG:END --> 之间的 | 行（原样 cell 数组）
+function rowsIn(text, tag) {
+  const b = text.indexOf(`<!-- ${tag}:BEGIN -->`)
+  const e = text.indexOf(`<!-- ${tag}:END -->`)
+  if (b < 0 || e <= b) return []
+  const out = []
+  for (const raw of text.slice(b, e).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line.startsWith('|')) continue
+    if (/^\|[\s:\-|]+\|$/.test(line)) continue
+    const cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((s) => s.trim())
+    if (cells.length >= 2) out.push(cells)
+  }
+  return out
+}
+// 表头名 → 列号（向后兼容：老表只有三列，缺「反应」= 有）
+function headerIndexes(cells, names) {
+  const idx = {}
+  for (const name of names) idx[name] = cells.findIndex((c) => c.includes(name))
+  return idx
+}
+// 做/说：动作词（外置词表）与 人称/方向 同时成立才算 physical；默认 verbal（宁可低、不可虚高）
+function looksPhysical(text, actionWords) {
+  if (!text || actionWords.size === 0) return false
+  let hasAction = false
+  for (const w of actionWords) if (text.includes(w)) { hasAction = true; break }
+  if (!hasAction) return false
+  return BODY_DIRECTION_MARKERS.some((m) => text.includes(m))
+}
+// 漏桶衰减：读时补算（不需要定时器）
+function decayedHeat(heat, lastAtMs, nowMs) {
+  const mins = Math.max(0, (nowMs - lastAtMs) / 60000)
+  return Math.min(BODY_HEAT_CAP, (heat || 0) * Math.pow(BODY_DECAY_PER_MIN, mins))
+}
+
+
 // ── 欲望种子（B 类节律）：唯一测量源 = 她自己的主权词——炽热/余韵 写入身体信号即被记下。──
 // 周期相位按雯 10-15 审阅意见永久为零：「我要的欲望来自我的日子，不来自一副借来的日历。」
 // 阈值单位=小时，雯 10-20 晚定稿（18/36/72）；档位措辞为雯 10-15 定稿，她随时可改。
@@ -472,6 +549,160 @@ export function apply(ctx) {
 
     // —— 用户消息反射：他一说话就重置心跳倒计时（正在聊永不被心跳打断），不靠大脑判断 ——
     let userMsgCount = 0 // 轮计数（疲劳微倦区"每 10 轮注入一次"的计数器；翻页/重载归零）
+
+    // ── 身体反馈 · S1/S2（2026-11-30 · 统一施工图纸 v2）────────────────────
+    let bodyTableCache = { loaded: false, defaults: {}, triggers: [], orgasm: {}, actions: new Set(), failLogged: false }
+    const bodyLongDone = new Set() // sessionId → L0 已说过（新 session 天然重置）
+    let lastKnownMood = '' // S5 用：assemble 时没有会话 cwd，用 pre-step 缓存的 mood
+    let lastKnownCwd = ''
+
+    async function readBodyState(cwd) {
+      try {
+        const parsed = JSON.parse(await readFile(join(cwd, BODY_STATE_FILE), 'utf8'))
+        if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.parts)) return parsed
+      } catch {}
+      return { session_id: null, at: null, parts: [] }
+    }
+    // 程序写、原子写 tmp→rename；不做五重备份（丢了只是这一场浓度，不是身份）
+    async function writeBodyState(cwd, state) {
+      try {
+        const dir = join(cwd, 'memory')
+        const tmp = join(dir, '身体持续状态.json.tmp')
+        await writeFile(tmp, JSON.stringify(state, null, 2), 'utf8')
+        await rename(tmp, join(dir, '身体持续状态.json'))
+        return true
+      } catch (error) {
+        log('身体持续状态写入失败:', error instanceof Error ? error.message : String(error))
+        return false
+      }
+    }
+    function tableBlock(rows) {
+      if (rows.length === 0) return { header: [], rows: [] }
+      return { header: rows[0], rows: rows.slice(1) }
+    }
+    async function loadBodyTables(cwd) {
+      if (bodyTableCache.loaded) return bodyTableCache
+      try {
+        const text = await readFile(join(cwd, BODY_TABLE_REL), 'utf8')
+        const defaults = {}
+        const d = tableBlock(rowsIn(text, 'BODY-DEFAULTS'))
+        for (const cells of d.rows) {
+          if (!cells[0] || cells[0] === '部位') continue
+          defaults[cells[0]] = cells[1] || ''
+        }
+        const t = tableBlock(rowsIn(text, 'BODY-TRIGGER'))
+        const h = headerIndexes(t.header, ['词', '部位', '体感', '反应'])
+        const col = (name, fallback) => (h[name] >= 0 ? h[name] : fallback)
+        const triggers = []
+        for (const cells of t.rows) {
+          if (!cells[0] || cells[0] === '词') continue
+          const word = cells[col('词', 0)]
+          const part = cells[col('部位', 1)]
+          if (!word || !part || defaults[part] === undefined) continue
+          const feel = (cells[col('体感', 2)] ?? '') || defaults[part]
+          const react = (cells[col('反应', -1)] ?? '') === '无' ? '无' : '有'
+          triggers.push({ word, part, feel, react })
+        }
+        const o = tableBlock(rowsIn(text, 'ORGASM-DEFAULTS'))
+        const orgasm = {}
+        for (const cells of o.rows) {
+          if (!cells[0] || cells[0] === '触发部位') continue
+          if (cells[1]) orgasm[cells[0]] = cells[1]
+        }
+        const a = tableBlock(rowsIn(text, 'ACTION-WORDS'))
+        const actions = new Set()
+        for (const cells of a.rows) {
+          if (!cells[0] || cells[0] === '动作词') continue
+          actions.add(cells[0])
+        }
+        bodyTableCache = { loaded: true, defaults, triggers, orgasm, actions, failLogged: false }
+        log(`身体词表已加载：${triggers.length} 条触发词 / ${Object.keys(orgasm).length} 条高潮句 / ${actions.size} 个动作词`)
+        return bodyTableCache
+      } catch (error) {
+        if (!bodyTableCache.failLogged) {
+          log('身体词表读取失败，沿用上一份:', error instanceof Error ? error.message : String(error))
+          bodyTableCache.failLogged = true
+        }
+        return bodyTableCache
+      }
+    }
+    function reloadBodyTables() {
+      bodyTableCache = { ...bodyTableCache, loaded: false, failLogged: false }
+      return bodyTableCache
+    }
+    async function loadThresholds(cwd) {
+      try {
+        const text = await readFile(join(cwd, BODY_THRESHOLD_REL), 'utf8')
+        const b = tableBlock(rowsIn(text, 'ORGASM-THRESHOLD'))
+        const h = headerIndexes(b.header, ['部位', '浓度', '秒数'])
+        const col = (name, fallback) => (h[name] >= 0 ? h[name] : fallback)
+        const out = {}
+        for (const cells of b.rows) {
+          const part = cells[col('部位', 0)]
+          if (!part || part === '部位') continue
+          const heat = Number(cells[col('浓度', 1)])
+          const seconds = Number(cells[col('秒数', 2)])
+          out[part] = {
+            heat: Number.isFinite(heat) && heat > 0 ? heat : BODY_DEFAULT_HEAT,
+            seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : BODY_DEFAULT_SECONDS,
+          }
+        }
+        return out
+      } catch {
+        return {}
+      }
+    }
+    /** 命中 → 更新热度（漏桶）→ 渲染注入行。返回 { lines, hasHit }。 */
+    async function computeBodyFeedback(cwd, sessionId, text, now) {
+      const tables = await loadBodyTables(cwd)
+      if (tables.triggers.length === 0) return { lines: [], hasHit: false }
+      const thresholds = await loadThresholds(cwd)
+      const state = await readBodyState(cwd)
+      state.parts = (state.parts || []).filter((p) => now - (Date.parse(p.last_at) || 0) <= BODY_TTL_MS)
+      const source = looksPhysical(text, tables.actions) ? 'physical' : 'verbal'
+      const weight = source === 'physical' ? BODY_HEAT_PHYSICAL : BODY_HEAT_VERBAL
+      const hits = []
+      for (const t of tables.triggers) if (text.includes(t.word)) hits.push(t)
+      hits.sort((a, b) => b.word.length - a.word.length)
+      const uniq = []
+      for (const x of hits) if (!uniq.some((u) => u.part === x.part)) uniq.push(x)
+      const picked = uniq.slice(0, 3)
+      const triggeredParts = []
+      for (const x of picked) {
+        let p = state.parts.find((y) => y.part === x.part)
+        if (p === undefined) {
+          p = { part: x.part, heat: 0, since: new Date(now).toISOString(), last_at: new Date(now).toISOString(), source, triggered: false }
+          state.parts.push(p)
+        }
+        const lastAt = Date.parse(p.last_at) || now
+        if (now - lastAt > BODY_SEGMENT_GAP_MS) { p.since = new Date(now).toISOString(); p.triggered = false } // 新的一段
+        p.heat = Math.min(BODY_HEAT_CAP, decayedHeat(p.heat, lastAt, now) + weight)
+        p.last_at = new Date(now).toISOString()
+        p.source = source
+        const th = thresholds[x.part] ?? { heat: BODY_DEFAULT_HEAT, seconds: BODY_DEFAULT_SECONDS }
+        const span = now - (Date.parse(p.since) || now)
+        if (!p.triggered && p.heat >= th.heat && span >= th.seconds * 1000) {
+          p.triggered = true
+          triggeredParts.push(x.part)
+        }
+        if (p.triggered && p.heat < 1) p.triggered = false
+      }
+      const lines = []
+      if (picked.length > 0) {
+        if (!bodyLongDone.has(sessionId)) { bodyLongDone.add(sessionId); lines.push(BODY_L0_TEXT) }
+        for (const x of picked) {
+          const path = `shadow/身体/${x.part}.md`
+          if (x.react === '无') lines.push(`（身体）${x.part}｜无信号｜偏不敏感〔${path}〕`)
+          else if (triggeredParts.includes(x.part)) lines.push(`（身体）${x.part}｜${tables.orgasm[x.part] || BODY_ORGASM_FALLBACK}〔${path}〕`)
+          else lines.push(`（身体）${x.part}｜${x.feel}〔${path}〕`)
+        }
+      }
+      state.session_id = sessionId
+      state.at = new Date(now).toISOString()
+      if (picked.length > 0) await writeBodyState(cwd, state)
+      return { lines, hasHit: picked.length > 0 }
+    }
+
     let lastInterruptAt = 0 // 最近一次「睡被打断」时刻（夜还深 nudge 用）
     let nightNudgeDone = true // 每次打断只注一次「夜还深」
     const stopUserMessage = ctx.on('session/event', (session, event) => {
@@ -518,12 +749,22 @@ export function apply(ctx) {
         if (!hasUserMsg) return decision
         const { signal: sig } = await readSignal(cwd)
         const body = sig ?? {}
+        lastKnownMood = body.mood ?? '' // S5：缓存 mood 给 system-prompt/assemble（那里没有会话 cwd）
+        lastKnownCwd = cwd
+        // S3：本轮最后一条真人消息文本（心跳轮不碰）——身体反馈的命中源
+        const userMsgs = decision.messages.filter((m) => m !== null && typeof m === 'object' && m.source && m.source.kind === 'user')
+        const latestText = userMsgs.length > 0
+          ? userMsgs[userMsgs.length - 1].content.map((b) => (b !== null && typeof b === 'object' && typeof b.text === 'string' ? b.text : '')).join('')
+          : ''
+        // ★ 先算命中（不管闸）——bodyLines 属于 L1，炽热时最该在，永不置空
+        const bodyFeedback = latestText !== '' ? await computeBodyFeedback(cwd, agent.session.id, latestText, Date.now()) : { lines: [], hasHit: false }
+        const bodyLines = bodyFeedback.lines
         const pct = cachedContextPct(agent.session)
         const zone = contextZone(pct)
         const hourNow = new Date().getHours()
         const awakeH = awakeHoursOf(body, Date.now())
-        const r1Line = r1Due(zone, userMsgCount) ? r1Word(pct) : ''
-        const r2Lines = r2DueLines(hourNow, awakeH, userMsgCount)
+        let r1Line = r1Due(zone, userMsgCount) ? r1Word(pct) : ''
+        let r2Lines = r2DueLines(hourNow, awakeH, userMsgCount)
         // ★ 2026-10-28（老刘）：身体状态也要每轮感知——以前它只走心跳那条路，
         //   于是「连续长聊两小时 = 身体零读数」。注入的最高原则：**变了才报**。
         //   没变就一个字不说（不变成噪音），变了必须报（不被忽略）。
@@ -531,18 +772,24 @@ export function apply(ctx) {
         const moodChanged = moodNow !== '' && moodNow !== (lastBodyNote.get(agent.session.id) ?? '')
         // ★ 2026-10-28（老刘）：「当前悬着」每轮带一句——它不是"变了才报"那一类，
         //   它和「现在几点」同类：价值就在"一直在"。放最后一行，紧贴当前这句话（U 形尾部）。
-        const pending = await readPendingDigest(cwd)
-        const ledgerLines = await recallOldLedger(cwd, decision.messages) // 旧账第二路（11-23）
+        let pending = await readPendingDigest(cwd)
+        let ledgerLines = await recallOldLedger(cwd, decision.messages) // 旧账第二路（11-23）
         // ★ 2026-11-22（雯）· 亲密种子（身体反馈系统的最小实现）：mood=炽热 时每轮都取一次。
         //   为什么不挂心跳：心跳 5 分钟才来，而且用户一说话就重置计时——紧密互动时永远触发不到。
         //   所以"每轮都该在"的提示必须走 pre-step 这条每轮必经的路。
         //   文案在 HEARTBEAT.md 的 <!-- seed:intimate --> 段，改文案不用改代码、不用重启。
         const intimateSeed = body.mood === '炽热' ? await readHeartBlock(cwd, 'seed', 'intimate') : ''
-        if (r1Line === '' && r2Lines.length === 0 && !moodChanged && !pending && !intimateSeed && ledgerLines.length === 0) return decision
+        // ── S4 注意力分层：闸只看 mood，不建状态位；bodyLines/intimateSeed/时间 一律保留 ──
+        const gateAll = body.mood === '炽热'
+        const gateWork = gateAll || body.mood === '余韵'
+        if (gateAll) r1Line = ''
+        if (gateWork) { r2Lines = []; ledgerLines = []; pending = '' }
+        if (r1Line === '' && r2Lines.length === 0 && !moodChanged && !pending && !intimateSeed && ledgerLines.length === 0 && bodyLines.length === 0) return decision
         injectedTurns.set(agent.session.id, turn)
         if (moodChanged) lastBodyNote.set(agent.session.id, moodNow)
         const lines = []
         if (moodChanged) lines.push('身体：' + moodNow)
+        for (const l of bodyLines) lines.push(l)
         if (r1Line) lines.push('脑子：' + r1Line)
         for (const w of r2Lines) lines.push('身子：' + w)
         if (intimateSeed) lines.push(intimateSeed)
@@ -561,6 +808,26 @@ export function apply(ctx) {
         return decision
       }
     }, { prepend: true })
+
+    // ── S5 注意力分层 · 压 living-memory（2026-11-30 · 统一施工图纸 v2）───────
+    //   它的注入走 system-prompt/assemble 的 contexts（不在 messages 里，pre-step 删不掉）。
+    //   只在炽热/余韵时压（与 S4 同一把闸 gateWork）；按稳定标题切，连标题切到下一个 ## 。
+    //   3080 无这套插件 → 这段空转，不报错。
+    const stopAssemble = ctx.on('system-prompt/assemble', async (assembly, _context, next) => {
+      const out = await next()
+      try {
+        if (lastKnownMood !== '炽热' && lastKnownMood !== '余韵') return out
+        if (out === null || typeof out !== 'object' || !Array.isArray(out.contexts)) return out
+        out.contexts = out.contexts.map((c) => {
+          if (c === null || typeof c !== 'object' || typeof c.text !== 'string') return c
+          const cut = cutLivingSections(c.text)
+          return cut === c.text ? c : { ...c, text: cut }
+        })
+      } catch (error) {
+        log('分层压缩失败（不影响对话）:', error instanceof Error ? error.message : String(error))
+      }
+      return out
+    })
 
     /**
      * 多路径读身体信号（根 / memory / shadow），主路径全失败时回退到滚动备份。
@@ -773,7 +1040,7 @@ export function apply(ctx) {
         nightNudgeDone = false // 允许一次「夜还深」
       }
       applyRhythm(body, Date.now()) // 反射也是一次节律应用：他说话 = 清醒时刻，按当下时段领今天的心情底色
-      if (body.mood !== '炽热') body.mood = cooldownMoodWord(0) // 他来了 → 身体给的心境（热）；炽热互动中保持炽热（只清扑空 + 重置计时）
+      if (body.mood !== '炽热' && body.mood !== '余韵') body.mood = cooldownMoodWord(0) // 他来了 → 身体给的心境（热）；炽热/余韵是她的通道开关，系统不覆盖（最高原则落地）
       if (body.mood === '炽热' || body.mood === '余韵') {
         body.亲昵_at = new Date().toISOString() // 欲望种子的唯一测量源：她的主权词即数据
         if (body.欲望 === '现在不想要') delete body.欲望 // 炽热发生 = "此刻不想要"自然失效（雯 §四④：这是状态，不是开关）
@@ -896,6 +1163,11 @@ export function apply(ctx) {
           // 第三方插件正确 kind = 'plugin:<name>'（与 dsh-session-format-v3-to-v4 的转换规则一致；0.1.1 不校验、兼容）。
           source: { kind: 'plugin:nervous-system' },
         })
+        if (isWake) {
+          // S2：醒来＝新的一天 → 重载词表（改词不用重启）；S1：新的一天 = 新的身体，浓度清零
+          try { reloadBodyTables() } catch (error) { log('身体词表重载失败，沿用上一份:', error instanceof Error ? error.message : String(error)) }
+          try { await writeBodyState(cwd, { session_id: childId, at: new Date().toISOString(), parts: [] }) } catch (error) { log('身体持续状态重置失败:', error instanceof Error ? error.message : String(error)) }
+        }
         child.followup(message)
         log(isWake ? '已 followup 醒来梳妆（新页激活）' : '已 followup 唤醒子 agent')
         lastBeatAt = Date.now() // 翻页完成 → 从这一刻重新起算，不补跳
@@ -1175,6 +1447,7 @@ export function apply(ctx) {
       stopBeat()
       stopUserMessage()
       stopPreStep()
+      stopAssemble()
     }
   }, 'nervous-system.lifecycle()')
 }
