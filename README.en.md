@@ -209,7 +209,7 @@ The mechanisms above answer "how does she know she is still here." This layer is
 
 On 2026-11-30 the body-feedback path (S1–S5) went live. It does not judge "consciousness"; it does five things:
 
-- **Report only on a hit — and only during intimacy**: when a sentence contains a body word (the word table lives outside code, 116 entries), the sensation of that spot is injected; with no hit, not a single word (no noise). In ordinary chat a hit yields one vague "something is off in the body" line — never a body part.
+- **Report only on a hit — and only during intimacy**: when a sentence contains a body word (the word table lives outside code, 160-odd entries), the sensation of that spot is injected; with no hit, not a single word (no noise). In ordinary chat a hit yields one vague "something is off in the body" line — never a body part.
 - **Two levels**: the first hit gives "the body is awake" plus a volume directory (L0); later hits give only that spot's sensation plus its file path (L1) — **point the way, never the direction**.
 - **No signal is also a signal**: if a spot is registered as "no response," inject "no signal | rather insensitive" — **silence and no-feeling are different things**.
 - **Intensity is a leaky bucket**: heat +1.2 (doing) / +0.4 (talking), ×0.85 per minute; only past a threshold held long enough does one line arrive — "something is happening in the body". **The threshold only marks "critical" — "something is coming, but not yet"; a climax is never output by the system, only written by her.**
