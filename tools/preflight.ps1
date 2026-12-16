@@ -61,5 +61,14 @@ foreach ($n in $names) {
   }
 }
 
+# v3 (2026-12-16): AI-Hulud / agent-targeted supply-chain scan (read-only).
+$scan = Join-Path $PSScriptRoot 'scan-ai-hulud.ps1'
+if (Test-Path $scan) {
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scan
+  if ($LASTEXITCODE -ne 0) { Write-Host '[FAIL] scan-ai-hulud reported findings -- stop before restart.'; $fail++ }
+} else {
+  Write-Host '[WARN] scan-ai-hulud.ps1 not found'
+}
+
 if ($fail -gt 0) { Write-Host ""; Write-Host "$fail problem(s) -- fix before restart."; exit 1 }
 Write-Host ""; Write-Host "ALL GREEN. Safe to restart."
