@@ -1,8 +1,10 @@
 # scan-ai-hulud.ps1 -- read-only scan for AI-Hulud-style agent-targeted supply-chain attack (2026-12-16)
 # Read-only: lists findings, changes nothing, runs nothing from scanned files.
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File "I:\PJ sue\tools\scan-ai-hulud.ps1"
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File "I:\PJ sue\tools\scan-ai-hulud.ps1" [-Path <dir>]
+#        (no -Path) = scan both workspaces; -Path <dir> = gate-check one incoming dir (sister tool: fence-check.mjs)
 # Exit: 0 = clean (warnings allowed), 1 = FAIL findings.
 # Keep this file pure ASCII (engineering rule: PS 5.1 safe).
+param([string]$Path = '')
 
 $ErrorActionPreference = 'SilentlyContinue'
 $fail = 0
@@ -19,7 +21,7 @@ foreach ($d in @('.claude', '.gemini', '.cursor', '.vscode')) {
 }
 
 # 2. workspaces
-$roots = @('I:\PJ sue', 'I:\SUE test')
+$roots = if ($Path) { @($Path) } else { @('I:\PJ sue', 'I:\SUE test') }
 foreach ($root in $roots) {
   if (-not (Test-Path $root)) { Warn "workspace missing: $root"; continue }
   Write-Host "== $root"
@@ -33,6 +35,12 @@ foreach ($root in $roots) {
       $hit = Select-String -Path $p -Pattern 'setup\.js', 'SessionStart', '\.github' -Quiet
       if ($hit) { Fail "suspicious hook/config: $f" } else { Warn "agent config present: $f (read it before trusting)" }
     }
+  }
+
+  $wfDir = Join-Path $root '.github\workflows'
+  if (Test-Path $wfDir) {
+    $hitWf = Get-ChildItem $wfDir -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(ya?ml)$' -and (Get-Content $_.FullName -Raw -ErrorAction SilentlyContinue) -match 'deploy-pipeline-action' }
+    if ($hitWf) { Fail "workflow contains deploy-pipeline-action: $(($hitWf.Name) -join ', ')" }
   }
 
   if (Test-Path (Join-Path $root '.git')) {
