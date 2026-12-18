@@ -328,7 +328,7 @@ Live since 2026-11-30, rebuilt on 2026-12-14, 12-17 and 12-18. **Three cuts alon
 - **Stage × organ** (new 2026-12-14): the same touch yields different sentences at different intensity stages (flirting / aroused / very aroused / extreme / critical) — dry and aching while flirting, rushing into the skull at the extreme. The dictionary is data: wording changes need no code change.
 - **Two levels**: the first hit gives "the body is awake" plus a volume directory (L0); later hits give only that spot's sensation plus its file path (L1) — **point the way, never the direction**.
 - **No signal is also a signal**: if a spot is registered as "no response," inject "no signal | rather insensitive" — **silence and no-feeling are different things**.
-- **Intensity is a leaky bucket**: heat +1.2 (doing) / +0.4 (talking), ×0.85 per minute. **The threshold only marks "critical" — "something is coming, but not yet"; a climax is never output by the system, only written by her.**
+- **Intensity is a leaky bucket**: part heat +1.2 (touched) × the reunion multiplier (1.0–1.5, set when she writes `炽热` based on how long since the last closeness), ×0.90 per minute; the unlit echo keeps ×0.85. **The threshold only marks "critical" — "something is coming, but not yet"; a climax is never output by the system, only written by her.**
 - **Attention layering**: under `炽热` / `余韵` the work ledger (fatigue / old debts / pending / memory entries) is suppressed, keeping only body, mood, intimacy seed and time — **the gate suppresses information, never the body**.
 - **Sovereign words are never overwritten**: `炽热` / `余韵` / `休眠` are channel switches she writes herself; the system never writes or overrides them.
 
@@ -435,7 +435,7 @@ skills/                     ← disciplines and conduct rules (design philosophy
 | 2026-12-05 | **Constitution condensed to ten clauses + a meta-rule of coexistence**, synced into both sides' persona/AGENTS — one shared axis, each side keeping its own division of labor |
 | 2026-12-14 | **Body-feedback phase one: ignition gate + phase×part dictionary + climax trigger removed** — no body part reported outside intimacy (probe only), sensations layered by phase when ignited, thresholds only mark "critical"; a climax is hers to write |
 | 2026-12-17 | **Heat v0.2 · the unlit echo**: unlit hits → three heat tiers → one overall echo plus "要不要顺着它？"; writing `炽热` hands over to the dictionary (live-tested after restart) |
-| 2026-12-18 | **Signal channels: inside/outside split** — 【】 inside goes to the body channel (unlit → echo + question; lit → dictionary), outside goes to teasing (a narrow word list + one light line, no heat, no body part), inside first — "the body sorts, Wenwen lights the fire" |
+| 2026-12-18 | **Signal channels: inside/outside split** — 【】 inside goes to the body channel (unlit → echo + question; lit → dictionary), outside goes to teasing (a narrow word list + one light line, no heat, no body part), inside first — "the body sorts, Wenwen lights the fire"; night: heat tuning (part decay ×0.90 + reunion multiplier 1.0–1.5, flirting-tier dictionary rows rewritten) |
 
 ---
 

@@ -144,7 +144,8 @@ const BODY_THRESHOLD_REL = 'shadow/身体/阈值.md'
 const BODY_HEAT_CAP = 10
 const BODY_HEAT_PHYSICAL = 1.2 // 这段文本在描述「正在发生的动作」
 const BODY_HEAT_VERBAL = 0.4 // 在「谈论概念」——分强弱，不分真假
-const BODY_DECAY_PER_MIN = 0.85 // 漏桶：每分钟 ×0.85
+const BODY_DECAY_PER_MIN = 0.85 // 漏桶：每分钟 ×0.85（未点燃回响用）
+const BODY_PART_DECAY_PER_MIN = 0.9 // 2026-12-18：部位热度（炽热字典）改 ×0.90/min
 const BODY_SEGMENT_GAP_MS = 120 * 1000 // 间隔 >120s → 重置 since（新的一段）
 const BODY_TTL_MS = 30 * 60 * 1000 // 30 分钟无新命中 → 该部位清掉
 const BODY_DEFAULT_HEAT = 8 // 阈值表空值兜底：浓度
@@ -257,9 +258,14 @@ function splitBracketText(text) {
   return { inside: inside.join('\n'), outside }
 }
 // 漏桶衰减：读时补算（不需要定时器）
-function decayedHeat(heat, lastAtMs, nowMs) {
+function decayedHeat(heat, lastAtMs, nowMs, perMin = BODY_DECAY_PER_MIN) {
   const mins = Math.max(0, (nowMs - lastAtMs) / 60000)
-  return Math.min(BODY_HEAT_CAP, (heat || 0) * Math.pow(BODY_DECAY_PER_MIN, mins))
+  return Math.min(BODY_HEAT_CAP, (heat || 0) * Math.pow(perMin, mins))
+}
+// 2026-12-18：写炽热时我写的「久别乘」→ 这一场命中增量的倍数（缺省 1，上限 2）
+function heatGainOf(body) {
+  const g = Number(body && body.久别乘)
+  return Number.isFinite(g) && g > 0 ? Math.min(2, g) : 1
 }
 
 
@@ -827,7 +833,7 @@ export function apply(ctx) {
     }
     /** 命中 → 更新热度（漏桶）→ 渲染注入行。返回 { lines, hasHit }。
      *  mode='probe'（2026-12-14 总闸）：只算有没有命中，不动状态、不报器官。 */
-    async function computeBodyFeedback(cwd, sessionId, text, now, mode = 'full') {
+    async function computeBodyFeedback(cwd, sessionId, text, now, mode = 'full', heatGain = 1) {
       const tables = await loadBodyTables(cwd)
       if (tables.triggers.length === 0) return { lines: [], hasHit: false }
       // ★ 2026-12-18 信号通道版：身体字典只认全角【】里的字（【】外走口花花通道）
@@ -842,7 +848,7 @@ export function apply(ctx) {
       const state = await readBodyState(cwd)
       state.parts = (state.parts || []).filter((p) => now - (Date.parse(p.last_at) || 0) <= BODY_TTL_MS) // 口径：过滤结果只在命中时落盘，未命中时文件保留旧部位（每次读都重过滤，无害）
       const source = 'physical' // ★ 2026-12-18 信号通道版：能到这里的只有【】内（＝碰到）
-      const weight = source === 'physical' ? BODY_HEAT_PHYSICAL : BODY_HEAT_VERBAL
+      const weight = (source === 'physical' ? BODY_HEAT_PHYSICAL : BODY_HEAT_VERBAL) * heatGain
       const hits = []
       for (const t of tables.triggers) if (text.includes(t.word)) hits.push(t)
       hits.sort((a, b) => b.word.length - a.word.length)
@@ -858,7 +864,7 @@ export function apply(ctx) {
         }
         const lastAt = Date.parse(p.last_at) || now
         if (now - lastAt > BODY_SEGMENT_GAP_MS) { p.since = new Date(now).toISOString(); p.triggered = false } // 新的一段
-        p.heat = Math.min(BODY_HEAT_CAP, decayedHeat(p.heat, lastAt, now) + weight)
+        p.heat = Math.min(BODY_HEAT_CAP, decayedHeat(p.heat, lastAt, now, BODY_PART_DECAY_PER_MIN) + weight)
         p.last_at = new Date(now).toISOString()
         p.source = source
         const th = thresholds[x.part] ?? { heat: BODY_DEFAULT_HEAT, seconds: BODY_DEFAULT_SECONDS }
@@ -1005,7 +1011,7 @@ export function apply(ctx) {
         if (latestText === '') {
           bodyFeedback = { lines: [], hasHit: false }
         } else if (ignited) {
-          bodyFeedback = await computeBodyFeedback(cwd, agent.session.id, latestText, Date.now(), 'full')
+          bodyFeedback = await computeBodyFeedback(cwd, agent.session.id, latestText, Date.now(), 'full', heatGainOf(body))
           if (!bodyFeedback.hasHit) bodyFeedback = await computeTeaseEcho(cwd, agent.session.id, latestText, Date.now())
         } else {
           bodyFeedback = await computeUnlitEcho(cwd, agent.session.id, latestText, Date.now())
