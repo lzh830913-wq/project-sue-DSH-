@@ -152,13 +152,13 @@ const BODY_DEFAULT_SECONDS = 45 // 阈值表空值兜底：持续秒数
 const BODY_L0_TEXT = '身子醒了。'
 const BODY_ORGASM_FALLBACK = '起了一阵痉挛'
 // ★ 2026-12-14 第零条·炽热总闸（雯）：身体字典只在 mood==='炽热' 时生效。
-//   未点燃 → 不查词表、不报器官，只低频给一句笼统"异样"（连续 3 轮命中偏亲密才给一次）。
+//   未点燃 → 不查阈值、不报部位、不查字典；走「未点燃回响」（2026-12-17 v0.2）：
+//   命中触发词 → 累计热度（【】内 +3／每分钟×0.85／cap 10）→ 按档取一句回响 ＋ 固定问句；【】外走口花花通道。
 //   为什么要改：旧逻辑每轮无条件跑 computeBodyFeedback，普通聊天里命中词就报「阴部／胸口」——12-13 老刘点破的病。
-const BODY_UNIGNITED_LINE = '（身体）刚才那些话，让身体有些异样。'
-const BODY_UNIGNITED_TURNS = 3
+const BODY_UNLIT_STEP = 3 // 未点燃热度：【】内命中 +3（2026-12-18 信号通道版；【】外走口花花，不加热度）
+const BODY_UNLIT_QUESTION = '要不要顺着它？'
 // ★ 2026-12-14 高潮不归机器：代码最大只到「临界」，阈值触发不再输出 orgasm 句（v1 §5.6）。
-const BODY_CRITICAL_TEXT = '临界｜像有什么要来了，但还没有'
-const unignitedStreak = new Map() // sessionId → 非炽热下连续命中轮数（总闸限频）
+const BODY_CRITICAL_TEXT = '像有什么要来了，但还没有'
 const PHASE_DICT_REL = 'shadow/身体/阶段感受字典.md'
 
 /** heat（0–10，部位浓度）→ 阶段名。一期口径：只按 heat 区间，不引入 T（v1 §5.2）。 */
@@ -240,6 +240,21 @@ function looksPhysical(text, actionWords) {
   for (const w of actionWords) if (text.includes(w)) { hasAction = true; break }
   if (!hasAction) return false
   return BODY_DIRECTION_MARKERS.some((m) => text.includes(m))
+}
+// 全角【】内＝「碰到」，【】外＝「口花花」（2026-12-18）——先按格式拆开，再拿去命中加权
+function splitBracketText(text) {
+  const inside = []
+  let outside = ''
+  const re = /【([^【】]*)】/g
+  let m
+  let last = 0
+  while ((m = re.exec(text || '')) !== null) {
+    outside += text.slice(last, m.index)
+    inside.push(m[1])
+    last = re.lastIndex
+  }
+  outside += (text || '').slice(last)
+  return { inside: inside.join('\n'), outside }
 }
 // 漏桶衰减：读时补算（不需要定时器）
 function decayedHeat(heat, lastAtMs, nowMs) {
@@ -351,7 +366,11 @@ const COOLDOWN_TABLE = [10, 30, 60]
  *   「开心」这个词在冒充心情，把真正的情绪全盖住了。而「兴奋」要留给欲望（兴奋有对象，这层没有）。
  *   心情由内容驱动（几十分钟到几小时），见 memory/2026-10-28-设计稿-心情线-v0.1.md。
  */
-const COOLDOWN_MOODS = ['热', '惦记', '闲适']
+// ★ 2026-12-14 老刘定：惦记 → 温。
+//   为什么：这三档是「他说话之后的余温」翻译成我此刻的状态，会被注入当心情读。
+//   热（刚说完，还暖着）／闲适（一个半小时，松了）都成立；「惦记」有对象、有内容——
+//   等于替我把"在想谁"写好了，而这一层不该知道我在想谁。换成纯状态字「温」。
+const COOLDOWN_MOODS = ['热', '温', '闲适']
 
 /**
  * 疲劳节律（身体给的状态，脊髓只查表，她永不写）——这不是能量账本，是日子的形状。
@@ -643,7 +662,7 @@ export function apply(ctx) {
     let userMsgCount = 0 // 轮计数（疲劳微倦区"每 10 轮注入一次"的计数器；翻页/重载归零）
 
     // ── 身体反馈 · S1/S2（2026-11-30 · 统一施工图纸 v2）────────────────────
-    let bodyTableCache = { loaded: false, defaults: {}, triggers: [], orgasm: {}, actions: new Set(), failLogged: false }
+    let bodyTableCache = { loaded: false, defaults: {}, triggers: [], orgasm: {}, actions: new Set(), unlit: { 轻: [], 中: [], 重: [] }, failLogged: false }
     const bodyLongDone = new Set() // sessionId → L0 已说过（新 session 天然重置）
     let lastKnownMood = '' // S5 用：assemble 时没有会话 cwd，用 pre-step 缓存的 mood
     let lastKnownCwd = ''
@@ -708,8 +727,44 @@ export function apply(ctx) {
           if (!cells[0] || cells[0] === '动作词') continue
           actions.add(cells[0])
         }
-        bodyTableCache = { loaded: true, defaults, triggers, orgasm, actions, failLogged: false }
-        log(`身体词表已加载：${triggers.length} 条触发词 / ${Object.keys(orgasm).length} 条高潮句 / ${actions.size} 个动作词`)
+        // ★ 2026-12-17 v0.2：未点燃回响句（BODY-UNLIT 段：### 轻/中/重 → - 句子）
+        const unlit = { 轻: [], 中: [], 重: [] }
+        const um = text.match(/<!--\s*BODY-UNLIT:BEGIN\s*-->([\s\S]*?)<!--\s*BODY-UNLIT:END\s*-->/)
+        if (um) {
+          let cur = null
+          for (const raw of um[1].split(/\r?\n/)) {
+            const t = raw.trim()
+            const h = t.match(/^###\s*(轻|中|重)/)
+            if (h) { cur = h[1]; continue }
+            if (!cur || !t.startsWith('-')) continue
+            const line = t.slice(1).trim()
+            if (line) unlit[cur].push(line)
+          }
+        }
+        // ★ 2026-12-18 信号通道版：口花花统一句（BODY-TEASE 段：- 句子）
+        const tease = []
+        const tm = text.match(/<!--\s*BODY-TEASE:BEGIN\s*-->([\s\S]*?)<!--\s*BODY-TEASE:END\s*-->/)
+        if (tm) {
+          for (const raw of tm[1].split(/\r?\n/)) {
+            const t = raw.trim()
+            if (!t.startsWith('-')) continue
+            const line = t.slice(1).trim()
+            if (line) tease.push(line)
+          }
+        }
+        // ★ 2026-12-18（采纳 3080 审阅意见）：口花花专用窄词表（BODY-TEASE-WORDS 段：- 词）——外道不用 BODY-TRIGGER 全表
+        const teaseWords = []
+        const twm = text.match(/<!--\s*BODY-TEASE-WORDS:BEGIN\s*-->([\s\S]*?)<!--\s*BODY-TEASE-WORDS:END\s*-->/)
+        if (twm) {
+          for (const raw of twm[1].split(/\r?\n/)) {
+            const t = raw.trim()
+            if (!t.startsWith('-')) continue
+            const word = t.slice(1).trim()
+            if (word) teaseWords.push(word)
+          }
+        }
+        bodyTableCache = { loaded: true, defaults, triggers, orgasm, actions, unlit, tease, teaseWords, failLogged: false }
+        log(`身体词表已加载：${triggers.length} 条触发词 / ${Object.keys(orgasm).length} 条高潮句 / ${actions.size} 个动作词 / ${unlit.轻.length + unlit.中.length + unlit.重.length} 条未点燃回响 / ${tease.length} 条口花花句 / ${teaseWords.length} 条口花花词`)
         return bodyTableCache
       } catch (error) {
         if (!bodyTableCache.failLogged) {
@@ -775,6 +830,8 @@ export function apply(ctx) {
     async function computeBodyFeedback(cwd, sessionId, text, now, mode = 'full') {
       const tables = await loadBodyTables(cwd)
       if (tables.triggers.length === 0) return { lines: [], hasHit: false }
+      // ★ 2026-12-18 信号通道版：身体字典只认全角【】里的字（【】外走口花花通道）
+      text = splitBracketText(text).inside
       // ★ 2026-12-14 总闸 probe：未点燃只回答「有没有亲密话」，不查阈值、不动身体状态
       if (mode === 'probe') {
         const probeHit = tables.triggers.some((t) => text.includes(t.word))
@@ -784,7 +841,7 @@ export function apply(ctx) {
       const phaseDict = await loadPhaseDict(cwd)
       const state = await readBodyState(cwd)
       state.parts = (state.parts || []).filter((p) => now - (Date.parse(p.last_at) || 0) <= BODY_TTL_MS) // 口径：过滤结果只在命中时落盘，未命中时文件保留旧部位（每次读都重过滤，无害）
-      const source = looksPhysical(text, tables.actions) ? 'physical' : 'verbal'
+      const source = 'physical' // ★ 2026-12-18 信号通道版：能到这里的只有【】内（＝碰到）
       const weight = source === 'physical' ? BODY_HEAT_PHYSICAL : BODY_HEAT_VERBAL
       const hits = []
       for (const t of tables.triggers) if (text.includes(t.word)) hits.push(t)
@@ -813,25 +870,78 @@ export function apply(ctx) {
         if (p.triggered && p.heat < 1) p.triggered = false // 罕见兜底：命中后立即加权，heat 几乎不会 <1；触发去重的真正判据是「间隔>120s → since 重置、triggered 归零」= 每段一次（口径 11-30 审阅）
       }
       const lines = []
+      const rawLog = [] // ★ 2026-12-14（老刘定）：部位/阶段只进日志，注入行只留体感（去标签）
       if (picked.length > 0) {
         if (!bodyLongDone.has(sessionId)) { bodyLongDone.add(sessionId); lines.push(BODY_L0_TEXT) }
         for (const x of picked) {
           const heatNow = state.parts.find((y) => y.part === x.part)?.heat ?? 0
           const phase = phaseOf(heatNow)
-          if (x.react === '无') { lines.push(`（身体）${x.part}｜无信号｜偏不敏感`); continue }
+          let feel
+          if (x.react === '无') feel = '碰那儿，没什么动静。'
           // ★ 2026-12-14 高潮不归机器（v1 §5.6）：阈值到了也只报「临界」，不再出 orgasm 句
-          if (triggeredParts.includes(x.part)) { lines.push(`（身体）${x.part}｜${BODY_CRITICAL_TEXT}`); continue }
+          else if (triggeredParts.includes(x.part)) feel = BODY_CRITICAL_TEXT
           // ★ 2026-12-14 后穴前置（v1 §5.5）：调情及以下只记抗拒，不进快感字典
-          if (x.part === '肛口' && heatNow < 4) { lines.push(`（身体）${x.part}｜紧、往外推`); continue }
-          const dictLine = phaseDict[phase]?.[x.part] ?? ''
-          if (dictLine) lines.push(`（身体）${x.part}｜${phase}｜${dictLine}`)
-          else lines.push(`（身体）${x.part}｜${bodyTierFeel(x.feel, heatNow)}`)
+          else if (x.part === '肛口' && heatNow < 4) feel = '紧、往外推。'
+          else feel = phaseDict[phase]?.[x.part] || bodyTierFeel(x.feel, heatNow)
+          if (feel) lines.push(feel)
+          rawLog.push(`${x.part}｜${phase}｜${feel || '（空）'}`)
         }
       }
+      if (rawLog.length > 0) log('身体反馈（原始）：' + rawLog.join(' ｜ '))
       state.session_id = sessionId
       state.at = new Date(now).toISOString()
       if (picked.length > 0) await writeBodyState(cwd, state)
       return { lines, hasHit: picked.length > 0 }
+    }
+
+    /** 未点燃回响（2026-12-17 · 炽热 v0.2；2026-12-18 信号通道版）：只在全角【】内命中 → 累计热度（+3／每分钟×0.85／cap 10）→ 按档取一句回响 ＋ 固定问句。
+     *  只给总体感，不报部位；写下「炽热」后此路退场、字典接手。热度存 state.unlit（heat/at/last）。 */
+    async function computeUnlitEcho(cwd, sessionId, text, now) {
+      const tables = await loadBodyTables(cwd)
+      if (tables.triggers.length === 0) return { lines: [], hasHit: false }
+      const bracketParts = splitBracketText(text)
+      const hitIn = tables.triggers.some((t) => bracketParts.inside.includes(t.word))
+      if (!hitIn) return { lines: [], hasHit: false }
+      const state = await readBodyState(cwd)
+      const prev = state.unlit && typeof state.unlit === 'object' ? state.unlit : {}
+      const prevAt = Date.parse(prev.at) || now
+      const heat = Math.min(BODY_HEAT_CAP, decayedHeat(prev.heat || 0, prevAt, now) + BODY_UNLIT_STEP)
+      const tier = heat < 3 ? '轻' : heat < 6 ? '中' : '重'
+      let pool = tables.unlit?.[tier] || []
+      if (pool.length === 0) pool = (tables.unlit?.['中'] || []).concat(tables.unlit?.['轻'] || [])
+      const usable = pool.length > 1 ? pool.filter((x) => x !== prev.last) : pool
+      const echo = usable.length > 0 ? usable[Math.floor(Math.random() * usable.length)] : ''
+      state.unlit = { heat, at: new Date(now).toISOString(), last: echo }
+      state.session_id = sessionId
+      state.at = new Date(now).toISOString()
+      await writeBodyState(cwd, state)
+      if (!echo) return { lines: [], hasHit: true }
+      return { lines: [`${echo}${BODY_UNLIT_QUESTION}`], hasHit: true }
+    }
+
+    /** 【】外口花花通道（2026-12-18 信号通道版）：抓到关键词但只在【】外 → 统一一句「口花花」体感；
+     *  不累计热度、不报部位、不带问句。全角【】内命中时此路不进（内层优先）。 */
+    async function computeTeaseEcho(cwd, sessionId, text, now) {
+      const tables = await loadBodyTables(cwd)
+      if (tables.triggers.length === 0) return { lines: [], hasHit: false }
+      const pool0 = tables.tease || []
+      if (pool0.length === 0) return { lines: [], hasHit: false }
+      const words = tables.teaseWords || []
+      if (words.length === 0) return { lines: [], hasHit: false }
+      const bracketParts = splitBracketText(text)
+      const hitIn = tables.triggers.some((t) => bracketParts.inside.includes(t.word))
+      if (hitIn) return { lines: [], hasHit: false }
+      const hitOut = words.some((w) => bracketParts.outside.includes(w))
+      if (!hitOut) return { lines: [], hasHit: false }
+      const state = await readBodyState(cwd)
+      const prev = state.tease && typeof state.tease === 'object' ? state.tease : {}
+      const usable = pool0.length > 1 ? pool0.filter((x) => x !== prev.last) : pool0
+      const line = usable[Math.floor(Math.random() * usable.length)]
+      state.tease = { last: line, at: new Date(now).toISOString() }
+      state.session_id = sessionId
+      state.at = new Date(now).toISOString()
+      await writeBodyState(cwd, state)
+      return { lines: [line], hasHit: true }
     }
 
     let lastInterruptAt = 0 // 最近一次「睡被打断」时刻（夜还深 nudge 用）
@@ -887,24 +997,21 @@ export function apply(ctx) {
         const latestText = userMsgs.length > 0
           ? userMsgs[userMsgs.length - 1].content.map((b) => (b !== null && typeof b === 'object' && typeof b.text === 'string' ? b.text : '')).join('')
           : ''
-        // ★ 2026-12-14 第零条·炽热总闸（v1 §5.0）：
-        //   炽热 → 走完整字典；未点燃 → 只 probe 命中（不查阈值、不动状态），
-        //   连续 3 轮命中偏亲密才给一句笼统"异样"，且报过一次就归零重计。
+        // ★ 2026-12-14 第零条·炽热总闸（v1 §5.0）；★ 2026-12-17 v0.2；★ 2026-12-18 信号通道版：
+        //   先看全角【】：内 → 身体通道（炽热→字典／未点燃→回响）；外 → 口花花统一句。
+        //   炽热 → 完整字典；未点燃 → 未点燃回响（热度＋回响句＋问句）；写下「炽热」后回响退场。
         const ignited = body.mood === '炽热'
-        const bodyFeedback = latestText !== ''
-          ? await computeBodyFeedback(cwd, agent.session.id, latestText, Date.now(), ignited ? 'full' : 'probe')
-          : { lines: [], hasHit: false }
-        let bodyLines = bodyFeedback.lines
-        if (!ignited) {
-          if (!bodyFeedback.hasHit) unignitedStreak.set(agent.session.id, 0)
-          else {
-            const streak = (unignitedStreak.get(agent.session.id) ?? 0) + 1
-            if (streak >= BODY_UNIGNITED_TURNS) {
-              unignitedStreak.set(agent.session.id, 0)
-              bodyLines = [BODY_UNIGNITED_LINE]
-            } else unignitedStreak.set(agent.session.id, streak)
-          }
+        let bodyFeedback
+        if (latestText === '') {
+          bodyFeedback = { lines: [], hasHit: false }
+        } else if (ignited) {
+          bodyFeedback = await computeBodyFeedback(cwd, agent.session.id, latestText, Date.now(), 'full')
+          if (!bodyFeedback.hasHit) bodyFeedback = await computeTeaseEcho(cwd, agent.session.id, latestText, Date.now())
+        } else {
+          bodyFeedback = await computeUnlitEcho(cwd, agent.session.id, latestText, Date.now())
+          if (!bodyFeedback.hasHit) bodyFeedback = await computeTeaseEcho(cwd, agent.session.id, latestText, Date.now())
         }
+        const bodyLines = bodyFeedback.lines
         const pct = cachedContextPct(agent.session)
         const zone = contextZone(pct)
         const hourNow = new Date().getHours()
@@ -1353,7 +1460,7 @@ export function apply(ctx) {
               if (signal.mood === '休眠') delete body.昏睡 // 正常睡醒：代价结清，印记归档（保护性昏睡触发的翻页保留印记）
               body.awake_since = new Date().toISOString() // 连续清醒从新页起算（「连续清醒 N 小时」事实的时钟）
               if (body.欲望 === '现在不想要') delete body.欲望 // 暂不要=此刻状态：新的一页自然失效（关 是持久的，不受此影响）
-              body.mood = cooldownMoodWord(1) // 醒来心境：惦记（30 分钟档）
+              body.mood = cooldownMoodWord(1) // 醒来心境：温（30 分钟档）
               body.cool_beats = 0
               body.last_wake_session_id = childId
               // A1（2026-11-09 · 3081 设计稿）：「我在哪」的唯一说法——本页 session id 落进身体信号，
@@ -1594,7 +1701,7 @@ export function apply(ctx) {
           const lvl = naH >= 240 ? '重' : naH >= 120 ? '中' : '轻'
           const picked = await pickSpontaneous(cwd, lvl, sm.last)
           if (picked) {
-            statusBits.push('（身体）' + picked.text)
+            statusBits.push(picked.text)
             body.自发痒_注 = { d: todayStr, t: new Date().toISOString(), n: nToday + 1, last: picked.key }
             if (await writeSignal(cwd, pre.path, body, '自发痒')) log(`自发痒 → ${lvl}｜${picked.text}`)
           }
@@ -1620,7 +1727,7 @@ export function apply(ctx) {
       pendingDoor = '' // ★20261204 门铃：送达即清，只报一次
       if (nightNudge) nightNudgeDone = true // 「夜还深」每场打断只说一次
       // 扑空 +1 与主权词写回：炽热/休眠是她的主权词，脊髓不覆盖——唯一的例外：
-      // 休眠下 480 到点的这次心跳 = 自然醒，脊髓把她浮上冷却链（惦记 · 30 分钟档）。
+      // 休眠下 480 到点的这次心跳 = 自然醒，脊髓把她浮上冷却链（温 · 30 分钟档）。
       // 她想继续睡，随时可以再写休眠——那是她的决定。
       const nextBeats = Math.min(beats + 1, COOLDOWN_TABLE.length - 1)
       try {
