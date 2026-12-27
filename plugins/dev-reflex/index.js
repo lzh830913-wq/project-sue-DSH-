@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dev-reflex —— 3080 开发模式的用户反射 v0.1（2026-11-16 立项，老刘提案+拍板）。
  *
  * 解决的困境：没有用户消息我醒不来——「答应了老刘待会儿干活」的那份承诺，
@@ -23,7 +23,7 @@ import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
 export const name = 'dev-reflex'
-export const inject = ['timer']
+export const inject = ['timer', 'agents']
 
 const log = (...args) => console.error('[dev-reflex]', ...args)
 
@@ -123,6 +123,38 @@ export function apply(ctx) {
       try {
         await writeFile(join(root, 'memory', 'boot-dev-reflex.json'), JSON.stringify({ at: new Date().toISOString(), pid: process.pid }, null, 2), 'utf8')
       } catch { /* 印记失败不阻塞插件 */ }
+    }
+
+    // ★ 2026-12-27（老刘：系统更新重启后要自己挂回去——学 3081 的重启恢复）
+    //   'agent/status' 只在有会话时才有；重启后没人开过会话 → lastAgent/idle/cwd 一直空，反射/自醒不跑。
+    let lastRehookAt = 0
+    async function tryRehook() {
+      if (Date.now() - lastRehookAt < 60 * 1000) return
+      lastRehookAt = Date.now()
+      try {
+        const workspaceRegistry = ctx.get('workspaceRegistry')
+        if (workspaceRegistry === undefined) return
+        const ws = await workspaceRegistry.resolveByPath('I:\\PJ sue')
+        if (ws === undefined || !Array.isArray(ws.sessionIds) || ws.sessionIds.length === 0) return
+        const roots = ctx.agents.roots()
+        for (const sid of ws.sessionIds) {
+          const matched = roots.find((a) => a.session && a.session.id === sid)
+          if (matched !== undefined) {
+            lastAgent = matched
+            const nowIdle = matched.status === 'idle'
+            idle = nowIdle
+            const agentCwd = matched.session?.header?.cwd ?? null
+            if (agentCwd !== null) {
+              cwd = agentCwd
+              void writeBootMark(cwd)
+              log('重启恢复 → 自动挂回 session: ' + sid + '（' + (nowIdle ? 'idle' : 'busy') + '）')
+            }
+            return
+          }
+        }
+      } catch (e) {
+        log('自动挂回失败:', e instanceof Error ? e.message : String(e))
+      }
     }
 
     const stopStatus = ctx.on('agent/status', async ({ agent, status }) => {
@@ -230,6 +262,7 @@ export function apply(ctx) {
         return
       }
       const now = Date.now()
+      if (lastAgent === null || idle === null || cwd === null) await tryRehook()
       if (!idle) { pendingSince = null; return } // 保险：不空闲绝不清账
       // ① 反射：用户回合结束后的单发履约唤醒（v0.3.1：窗外到点直接取消，不再顺延）
       if (pendingSince !== null) {

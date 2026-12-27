@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dev-heartbeat —— 3080 开发模式的心跳 v0（2026-11-12 立项，快照 #16）。
  *
  * 设计哲学对账（skills/design-philosophy）：
@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
 export const name = 'dev-heartbeat'
-export const inject = ['timer']
+export const inject = ['timer', 'agents']
 
 const log = (...args) => console.error('[dev-heartbeat]', ...args)
 
@@ -216,6 +216,38 @@ export function apply(ctx) {
       }
     })
 
+    // ★ 2026-12-27（老刘：系统更新重启后要自己挂回去——学 3081 的重启恢复）
+    //   'agent/status' 只在有会话时才有；重启后没人开过会话 → cwd/lastAgent 一直空、拍点错过（12-27 晨拍）。
+    //   兜底：tick 里若还没挂钩，查 workspaceRegistry 的最后活跃 session → roots() 里找对应 agent 挂上。
+    let lastRehookAt = 0
+    async function tryRehook() {
+      if (Date.now() - lastRehookAt < 60 * 1000) return
+      lastRehookAt = Date.now()
+      try {
+        const workspaceRegistry = ctx.get('workspaceRegistry')
+        if (workspaceRegistry === undefined) return
+        const ws = await workspaceRegistry.resolveByPath('I:\\PJ sue')
+        if (ws === undefined || !Array.isArray(ws.sessionIds) || ws.sessionIds.length === 0) return
+        const roots = ctx.agents.roots()
+        for (const sid of ws.sessionIds) {
+          const matched = roots.find((a) => a.session && a.session.id === sid)
+          if (matched !== undefined) {
+            lastAgent = matched
+            lastAgentIdle = matched.status === 'idle'
+            const agentCwd = matched.session?.header?.cwd ?? null
+            if (agentCwd !== null) {
+              cwd = agentCwd
+              void writeBootMark(cwd)
+              log('重启恢复 → 自动挂回 session: ' + sid + '（agent: ' + (lastAgentIdle ? 'idle' : 'busy') + '）')
+            }
+            return
+          }
+        }
+      } catch (e) {
+        log('自动挂回失败:', e instanceof Error ? e.message : String(e))
+      }
+    }
+
     async function beat(kind, cwd) {
       const d = new Date()
       const clock = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
@@ -252,6 +284,7 @@ export function apply(ctx) {
       // 每 tick 一行状态（学 nervous-system 的「小黑窗可见」）：有心跳在跳的证据，排查时一眼看出卡在哪
       const m = new Date().getMinutes()
       const wait = (reason) => log(`tick ${String(new Date().getHours()).padStart(2, '0')}:${String(m).padStart(2, '0')} 等待中（${reason}）`)
+      if (cwd === null || lastAgent === null) await tryRehook()
       if (cwd === null) { if (m % 5 === 0) wait('还没有会话挂钩工作区'); return }
       if (lastAgent === null) { if (m % 5 === 0) wait('还没有 agent'); return }
       if (!lastAgentIdle) { if (m % 5 === 0) wait('agent 忙，不打扰'); return }
